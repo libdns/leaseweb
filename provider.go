@@ -1,163 +1,185 @@
-// Package leaseweb implements a DNS record management client compatible
-// with the libdns interfaces for Leaseweb.
-// Upstream documentation found at:
+// Package leaseweb implements the libdns interfaces for Leaseweb.
+//
+// Leaseweb API documentation:
 // https://developer.leaseweb.com/api-docs/domains_v2.html
 package leaseweb
 
 import (
 	"context"
-	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/libdns/libdns"
 )
 
-const (
-	LeasewebApiKeyHeader = "X-LSW-Auth"
-)
-
-// Provider facilitates DNS record manipulation with Leaseweb.
+// Provider manages DNS records with Leaseweb.
 type Provider struct {
-	// Leasewebs API key. Generate one in the Leaseweb customer portal -> Administration -> API Key
+	// APIKey is generated in the Leaseweb customer portal under Administration -> API Key.
 	APIKey string `json:"api_token,omitempty"`
-	mutex  sync.Mutex
+	// HTTPClient lets you use a custom transport or a shorter timeout.
+	// Set it before using the provider. Requests do not follow redirects and time out after at most 30 seconds.
+	HTTPClient *http.Client `json:"-"`
+	mutex      sync.Mutex
 }
 
-// GetRecords lists all the records in the zone.
+// GetRecords lists all records in the zone.
 func (p *Provider) GetRecords(ctx context.Context, zone string) ([]libdns.Record, error) {
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
-
-	domainName := strings.TrimSuffix(zone, ".")
-
-	recordSets, err := p.listRecordSets(domainName)
+	sets, err := p.listRecordSets(ctx, zone)
 	if err != nil {
 		return nil, err
 	}
-
-	records := fromLeaseweb(recordSets)
-
-	return records, nil
+	return fromLeaseweb(zone, sets)
 }
 
-// AppendRecords adds records to the zone. It returns the records that were added.
+// AppendRecords adds records without replacing existing values.
+// It returns the records that were added.
 func (p *Provider) AppendRecords(ctx context.Context, zone string, records []libdns.Record) ([]libdns.Record, error) {
-	p.mutex.Lock()
-	defer p.mutex.Unlock()
-
-	recordSets, err := fromLibdns(zone, records)
-	if err != nil {
-		return nil, err
-	}
-
-	for _, recordSet := range recordSets {
-		_, err := p.createRecordSet(zone, recordSet)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	// TODO: Ideally should check which records are actually POSTed.
-	// For now we can assume all if we reach this point with no errors.
-	var addedRecords = records
-	return addedRecords, nil
+	return p.writeRecords(ctx, zone, records, true)
 }
 
-// SetRecords sets the records in the zone, either by updating existing records or creating new ones.
-// It returns the updated records.
+// SetRecords replaces the values for each supplied name/type pair.
+// It returns the records that were set. Changes are not atomic.
 func (p *Provider) SetRecords(ctx context.Context, zone string, records []libdns.Record) ([]libdns.Record, error) {
-	p.mutex.Lock()
-	defer p.mutex.Unlock()
-
-	domainName := strings.TrimSuffix(zone, ".")
-	existingRecordSets, err := p.listRecordSets(domainName)
-	if err != nil {
-		return nil, err
-	}
-
-	recordSets, err := fromLibdns(zone, records)
-	if err != nil {
-		return nil, err
-	}
-
-	existingRecords := fromLeaseweb(existingRecordSets)
-
-	var updatedRecords []libdns.Record
-	for _, recordSet := range recordSets {
-		var hasExisting = false
-		for _, existingRecord := range existingRecords {
-			if existingRecord.Name == recordSet.Name && existingRecord.Type == recordSet.Type {
-				hasExisting = true
-			}
-		}
-
-		if hasExisting {
-			updatedRecordResponse, err := p.updateRecordSet(zone, recordSet)
-			if err != nil {
-				return nil, err
-			}
-
-			for _, updatedRecord := range fromLeaseweb(updatedRecordResponse) {
-				updatedRecords = append(updatedRecords, updatedRecord)
-			}
-		} else {
-			_, err := p.createRecordSet(zone, recordSet)
-			if err != nil {
-				return nil, err
-			}
-		}
-	}
-
-	return updatedRecords, nil
+	return p.writeRecords(ctx, zone, records, false)
 }
 
-// DeleteRecords deletes the records from the zone. It returns the records that were deleted.
-// Leaseweb specifics:
-// - Well-formatted DELETE requests will always succeed, even for non-existing records.
-// TODO: Extract HTTP logic into function in client.go.
+func (p *Provider) writeRecords(ctx context.Context, zone string, records []libdns.Record, appendOnly bool) ([]libdns.Record, error) {
+	p.mutex.Lock()
+	defer p.mutex.Unlock()
+	sets, err := fromLibdns(zone, records)
+	if err != nil {
+		return nil, err
+	}
+	if len(sets) == 0 {
+		return nil, nil
+	}
+	// Check the records before making any changes.
+	if _, err := fromLeaseweb(zone, leasewebRecordSets{ResourceRecordSets: sets}); err != nil {
+		return nil, err
+	}
+	existing, err := p.listRecordSets(ctx, zone)
+	if err != nil {
+		return nil, err
+	}
+	var result []libdns.Record
+	for _, set := range sets {
+		found := false
+		output := set
+		for _, old := range existing.ResourceRecordSets {
+			if !sameSet(old, set) {
+				continue
+			}
+			found = true
+			if appendOnly {
+				// All values in a set share a TTL, so keep the existing one.
+				set.TTL = old.TTL
+				output.TTL = old.TTL
+				requestedContent := set.Content
+				output.Content = nil
+				set.Content = slices.Clone(old.Content)
+				for _, value := range requestedContent {
+					if !slices.Contains(set.Content, value) {
+						set.Content = append(set.Content, value)
+						output.Content = append(output.Content, value)
+					}
+				}
+			}
+			break
+		}
+		if appendOnly && len(output.Content) == 0 {
+			continue
+		}
+		if found {
+			err = p.updateRecordSet(ctx, zone, set)
+		} else {
+			err = p.createRecordSet(ctx, zone, set)
+		}
+		if err != nil {
+			return result, err
+		}
+		parsed, err := fromLeaseweb(zone, leasewebRecordSets{ResourceRecordSets: []leasewebRecordSet{output}})
+		if err != nil {
+			return result, err
+		}
+		result = append(result, parsed...)
+	}
+	return result, nil
+}
+
+// DeleteRecords removes matching records and leaves the others alone.
+// A zero TTL or an empty type or value matches any value for that field.
+// It returns the records that were deleted; records that are already absent are skipped.
 func (p *Provider) DeleteRecords(ctx context.Context, zone string, records []libdns.Record) ([]libdns.Record, error) {
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
-
-	client := &http.Client{}
-
-	var domainName = strings.TrimSuffix(zone, ".")
-
-	recordSets, err := fromLibdns(zone, records)
-
-	for _, recordSet := range recordSets {
-		if err != nil {
-			return nil, err
-		}
-
-		// https://developer.leaseweb.com/api-docs/domains_v2.html#operation/delete/domains/{domainName}/resourceRecordSets/{name}/{type}
-		req, err := http.NewRequest(http.MethodDelete, fmt.Sprintf("https://api.leaseweb.com/hosting/v2/domains/%s/resourceRecordSets/%s/%s", domainName, recordSet.Name, recordSet.Type), nil)
-		if err != nil {
-			return nil, err
-		}
-
-		req.Header.Add(LeasewebApiKeyHeader, p.APIKey)
-
-		res, err := client.Do(req)
-		defer res.Body.Close()
-		if err != nil {
-			return nil, err
-		}
-		err = handleLeasewebHttpError(res, "delete")
-		if err != nil {
-			return nil, err
-		}
+	if len(records) == 0 {
+		return nil, nil
 	}
-
-	// TODO: Ideally should check which records are actually POSTed.
-	// For now we can assume all if we reach this point with no errors.
-	var deletedRecords = records
-	return deletedRecords, nil
+	// Deletion preserves zero fields as wildcards; write-time TTL defaults and
+	// shared-TTL validation do not apply to these matching constraints.
+	requested := make([]libdns.RR, 0, len(records))
+	for _, record := range records {
+		rr := record.RR()
+		rr.Name = strings.TrimSuffix(libdns.AbsoluteName(rr.Name, zone), ".")
+		requested = append(requested, rr)
+	}
+	existing, err := p.listRecordSets(ctx, zone)
+	if err != nil {
+		return nil, err
+	}
+	var result []libdns.Record
+	for _, old := range existing.ResourceRecordSets {
+		remaining, removed := old, old
+		remaining.Content, removed.Content = nil, nil
+		for _, value := range old.Content {
+			matches := slices.ContainsFunc(requested, func(rr libdns.RR) bool {
+				if !strings.EqualFold(rr.Name, strings.TrimSuffix(old.Name, ".")) {
+					return false
+				}
+				// Empty fields are wildcards; only check fields the caller supplied.
+				if rr.Type != "" && rr.Type != old.Type {
+					return false
+				}
+				if rr.TTL != 0 && rr.TTL != time.Duration(old.TTL)*time.Second {
+					return false
+				}
+				if rr.Data != "" && rr.Data != value {
+					return false
+				}
+				return true
+			})
+			if matches {
+				removed.Content = append(removed.Content, value)
+			} else {
+				remaining.Content = append(remaining.Content, value)
+			}
+		}
+		if len(removed.Content) == 0 {
+			continue
+		}
+		parsed, parseErr := fromLeaseweb(zone, leasewebRecordSets{ResourceRecordSets: []leasewebRecordSet{removed}})
+		if parseErr != nil {
+			return result, parseErr
+		}
+		if len(remaining.Content) == 0 {
+			err = p.deleteRecordSet(ctx, zone, old)
+		} else {
+			err = p.updateRecordSet(ctx, zone, remaining)
+		}
+		if err != nil {
+			return result, err
+		}
+		result = append(result, parsed...)
+	}
+	return result, nil
 }
 
-// Interface guards
+// Interface guards.
 var (
 	_ libdns.RecordGetter   = (*Provider)(nil)
 	_ libdns.RecordAppender = (*Provider)(nil)
