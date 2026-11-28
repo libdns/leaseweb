@@ -13,8 +13,6 @@ import (
 	"github.com/libdns/libdns"
 )
 
-const LeasewebApiKeyHeader = "X-LSW-Auth"
-
 // Provider manages DNS records with Leaseweb.
 type Provider struct {
 	// APIKey is generated in the Leaseweb customer portal under Administration -> API Key.

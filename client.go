@@ -11,10 +11,7 @@ import (
 	dns "github.com/leaseweb/leaseweb-go-sdk/dns/v2"
 )
 
-const (
-	apiBaseURL     = "https://api.leaseweb.com"
-	requestTimeout = 30 * time.Second
-)
+const requestTimeout = 30 * time.Second
 
 func (p *Provider) httpClient() *http.Client {
 	// Use a copy so we don't change the caller's client.
@@ -33,9 +30,8 @@ func (p *Provider) httpClient() *http.Client {
 
 func (p *Provider) api() dns.DnsAPI {
 	cfg := dns.NewConfiguration()
-	cfg.Servers = dns.ServerConfigurations{{URL: apiBaseURL + "/hosting/v2"}}
 	cfg.HTTPClient = p.httpClient()
-	cfg.AddDefaultHeader(LeasewebApiKeyHeader, p.APIKey)
+	cfg.AddDefaultHeader("X-LSW-Auth", p.APIKey)
 	return dns.NewAPIClient(cfg).DnsAPI
 }
 

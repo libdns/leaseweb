@@ -2,16 +2,12 @@ package leaseweb
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
+	dns "github.com/leaseweb/leaseweb-go-sdk/dns/v2"
 	"github.com/libdns/libdns"
 )
-
-// Leaseweb accepts only these TTL values.
-// See https://developer.leaseweb.com/api-docs/domains_v2.html#tag/DNS/operation/domains-resourcerecordsets-post
-var supportedTTLs = []int{60, 300, 1800, 3600, 14400, 28800, 43200, 86400}
 
 func fromLibdns(zone string, records []libdns.Record) ([]leasewebRecordSet, error) {
 	var sets []leasewebRecordSet
@@ -25,11 +21,12 @@ func fromLibdns(zone string, records []libdns.Record) ([]leasewebRecordSet, erro
 		// Use the zone passed by the caller, including for delegated DNS challenges.
 		name := strings.TrimSuffix(libdns.AbsoluteName(rr.Name, zone), ".") + "."
 		ttl := int(rr.TTL / time.Second)
-		if !slices.Contains(supportedTTLs, ttl) {
+		// Check the conversion too: the SDK represents TTLs as int32.
+		if int(dns.Ttl(ttl)) != ttl || !dns.Ttl(ttl).IsValid() {
 			// Use the lowest supported TTL when none was supplied or the value is
 			// unsupported. A short TTL suits temporary ACME DNS-01 challenges,
 			// which are the main use case for caddy-dns/leaseweb.
-			ttl = supportedTTLs[0]
+			ttl = int(dns.TTL__60)
 		}
 		key := name + "/" + rr.Type
 		if i, ok := indices[key]; ok {

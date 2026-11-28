@@ -3,7 +3,7 @@ Leaseweb provider for [`libdns`](https://github.com/libdns/libdns)
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/libdns/leaseweb.svg)](https://pkg.go.dev/github.com/libdns/leaseweb)
 
-This package implements the [libdns interfaces](https://github.com/libdns/libdns) for [Leaseweb](https://leaseweb.com/), allowing you to manage DNS records.
+This package implements the [libdns interfaces](https://github.com/libdns/libdns) for [Leaseweb](https://leaseweb.com/), allowing you to manage DNS records using the official [Leaseweb Go SDK](https://github.com/leaseweb/leaseweb-go-sdk/tree/main/dns).
 
 Requires Go 1.26 or newer and libdns v1.1.1.
 
@@ -67,8 +67,6 @@ func main() {
 ```
 
 ## HTTP requests
-
-API calls use the official [Leaseweb Go SDK](https://github.com/leaseweb/leaseweb-go-sdk/tree/main/dns).
 
 Requests time out after 30 seconds and don't follow redirects.
 API errors include the HTTP status, but leave

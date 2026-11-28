@@ -75,7 +75,7 @@ func TestRecordOperations(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			writes := 0
 			client := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
-				if r.Header.Get(LeasewebApiKeyHeader) != "test" {
+				if r.Header.Get("X-LSW-Auth") != "test" {
 					t.Error("missing API key")
 				}
 				base := "/hosting/v2/domains/example.com/resourceRecordSets"
@@ -194,14 +194,14 @@ func TestContextCancellation(t *testing.T) {
 }
 
 func TestLeasewebTTLs(t *testing.T) {
-	for _, seconds := range []int{60, 300, 1800, 3600, 14400, 28800, 43200, 86400, 0, 120, -1} {
+	for _, seconds := range []int{60, 300, 1800, 3600, 14400, 28800, 43200, 86400, 0, 120, -1, 1<<32 + 60} {
 		records := []libdns.Record{libdns.TXT{Name: "@", Text: "test", TTL: time.Duration(seconds) * time.Second}}
 		sets, err := fromLibdns("example.com.", records)
 		if err != nil {
 			t.Fatal(err)
 		}
 		want := seconds
-		if seconds == 0 || seconds == 120 || seconds == -1 {
+		if seconds == 0 || seconds == 120 || seconds == -1 || seconds == 1<<32+60 {
 			want = 60
 		}
 		if sets[0].TTL != want {
