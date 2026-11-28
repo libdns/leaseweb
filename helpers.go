@@ -20,23 +20,24 @@ func fromLibdns(zone string, records []libdns.Record) ([]leasewebRecordSet, erro
 		//   @               -> example.com.
 		// Use the zone passed by the caller, including for delegated DNS challenges.
 		name := strings.TrimSuffix(libdns.AbsoluteName(rr.Name, zone), ".") + "."
-		ttl := int(rr.TTL / time.Second)
+		seconds := int64(rr.TTL / time.Second)
+		ttl := dns.Ttl(seconds)
 		// Check the conversion too: the SDK represents TTLs as int32.
-		if int(dns.Ttl(ttl)) != ttl || !dns.Ttl(ttl).IsValid() {
+		if int64(ttl) != seconds || !ttl.IsValid() {
 			// Use the lowest supported TTL when none was supplied or the value is
 			// unsupported. A short TTL suits temporary ACME DNS-01 challenges,
 			// which are the main use case for caddy-dns/leaseweb.
-			ttl = int(dns.TTL__60)
+			ttl = dns.TTL__60
 		}
-		key := name + "/" + rr.Type
+		key := strings.ToLower(name) + "/" + rr.Type
 		if i, ok := indices[key]; ok {
-			if sets[i].TTL != ttl {
+			if sets[i].TTL != int(ttl) {
 				return nil, fmt.Errorf("different TTL values for %s: %d and %d", name, sets[i].TTL, ttl)
 			}
 			sets[i].Content = append(sets[i].Content, rr.Data)
 		} else {
 			indices[key] = len(sets)
-			sets = append(sets, leasewebRecordSet{Name: name, Type: rr.Type, TTL: ttl, Content: []string{rr.Data}})
+			sets = append(sets, leasewebRecordSet{Name: name, Type: rr.Type, TTL: int(ttl), Content: []string{rr.Data}})
 		}
 	}
 	return sets, nil

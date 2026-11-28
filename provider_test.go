@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -117,6 +118,9 @@ func TestRecordOperations(t *testing.T) {
 						if set.TTL != ttl {
 							t.Errorf("TTL = %d, want %d", set.TTL, ttl)
 						}
+						set.Name = "_acme-challenge.example.com."
+						set.Type = "TXT"
+						response = string(recordSetJSON(t, set))
 					}
 				}
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(response)), Header: http.Header{"Content-Type": {"application/json"}}}, nil
@@ -194,17 +198,17 @@ func TestContextCancellation(t *testing.T) {
 }
 
 func TestLeasewebTTLs(t *testing.T) {
-	for _, seconds := range []int{60, 300, 1800, 3600, 14400, 28800, 43200, 86400, 0, 120, -1, 1<<32 + 60} {
+	for _, seconds := range []int64{60, 300, 1800, 3600, 14400, 28800, 43200, 86400, 0, 120, -1, 1<<32 + 300} {
 		records := []libdns.Record{libdns.TXT{Name: "@", Text: "test", TTL: time.Duration(seconds) * time.Second}}
 		sets, err := fromLibdns("example.com.", records)
 		if err != nil {
 			t.Fatal(err)
 		}
 		want := seconds
-		if seconds == 0 || seconds == 120 || seconds == -1 || seconds == 1<<32+60 {
+		if seconds == 0 || seconds == 120 || seconds == -1 || seconds == 1<<32+300 {
 			want = 60
 		}
-		if sets[0].TTL != want {
+		if int64(sets[0].TTL) != want {
 			t.Errorf("input TTL %d: got %d, want %d", seconds, sets[0].TTL, want)
 		}
 	}
@@ -228,4 +232,150 @@ func recordListJSON(t *testing.T, sets leasewebRecordSets) []byte {
 		t.Fatal(err)
 	}
 	return data
+}
+
+func TestMixedCaseAppend(t *testing.T) {
+	values := []string{"existing"}
+	p := &Provider{HTTPClient: &http.Client{Transport: transportFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodGet {
+			return response(200, string(recordListJSON(t, leasewebRecordSets{ResourceRecordSets: []leasewebRecordSet{{Name: "_acme-challenge.example.com.", Type: "TXT", TTL: 60, Content: values}}}))), nil
+		}
+		var set leasewebRecordSet
+		if err := json.NewDecoder(req.Body).Decode(&set); err != nil {
+			t.Fatal(err)
+		}
+		values = set.Content
+		return response(200, ""), nil
+	})}}
+	added, err := p.AppendRecords(t.Context(), "example.com.", []libdns.Record{
+		libdns.TXT{Name: "_acme-challenge", Text: "first"},
+		libdns.TXT{Name: "_ACME-CHALLENGE", Text: "second"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(values, "first") || !slices.Contains(values, "second") {
+		t.Fatalf("returned %d added records, stored values = %v", len(added), values)
+	}
+}
+
+func recordSetJSON(t *testing.T, set leasewebRecordSet) []byte {
+	t.Helper()
+	var list struct {
+		ResourceRecordSets []json.RawMessage `json:"resourceRecordSets"`
+	}
+	if err := json.Unmarshal(recordListJSON(t, leasewebRecordSets{ResourceRecordSets: []leasewebRecordSet{set}}), &list); err != nil {
+		t.Fatal(err)
+	}
+	return list.ResourceRecordSets[0]
+}
+
+func TestDeleteMatching(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		input []libdns.Record
+		want  []string
+	}{
+		{"TTL mismatch", []libdns.Record{libdns.TXT{Name: "@", Text: "first", TTL: 5 * time.Minute}}, nil},
+		{"TTL exact", []libdns.Record{libdns.TXT{Name: "@", Text: "first", TTL: time.Minute}}, []string{"first"}},
+		{"TTL wildcard", []libdns.Record{libdns.TXT{Name: "@", Text: "first"}}, []string{"first"}},
+		{"value wildcard", []libdns.Record{libdns.TXT{Name: "@"}}, []string{"first", "second"}},
+		{"type wildcard", []libdns.Record{libdns.RR{Name: "@", Data: "first"}}, []string{"first"}},
+		{"all wildcards", []libdns.Record{libdns.RR{Name: "@"}}, []string{"first", "second"}},
+		{"different constraints", []libdns.Record{libdns.TXT{Name: "@", Text: "first", TTL: time.Minute}, libdns.TXT{Name: "@", Text: "second", TTL: 5 * time.Minute}}, []string{"first"}},
+		{"case and overlapping requests", []libdns.Record{libdns.TXT{Name: "EXAMPLE.com.", Text: "first"}, libdns.TXT{Name: "@", Text: "first"}}, []string{"first"}},
+		{"different name", []libdns.Record{libdns.RR{Name: "other"}}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old := leasewebRecordSet{Name: "example.com.", Type: "TXT", TTL: 60, Content: []string{"first", "second"}}
+			writes := 0
+			p := &Provider{HTTPClient: &http.Client{Transport: transportFunc(func(req *http.Request) (*http.Response, error) {
+				if req.Method == http.MethodGet {
+					return response(200, string(recordListJSON(t, leasewebRecordSets{ResourceRecordSets: []leasewebRecordSet{old}}))), nil
+				}
+				writes++
+				if len(tc.want) == 2 {
+					if req.Method != http.MethodDelete {
+						t.Fatalf("method = %s", req.Method)
+					}
+					return response(204, ""), nil
+				}
+				if req.Method != http.MethodPut {
+					t.Fatalf("method = %s", req.Method)
+				}
+				var update leasewebRecordSet
+				if err := json.NewDecoder(req.Body).Decode(&update); err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(update.Content, []string{"second"}) || update.TTL != 60 {
+					t.Fatalf("unexpected remaining set: %+v", update)
+				}
+				old.Content = update.Content
+				return response(200, string(recordSetJSON(t, old))), nil
+			})}}
+			got, err := p.DeleteRecords(t.Context(), "example.com.", tc.input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var values []string
+			for _, r := range got {
+				values = append(values, r.RR().Data)
+			}
+			if !slices.Equal(values, tc.want) {
+				t.Fatalf("removed = %v, want %v", values, tc.want)
+			}
+			wantWrites := 0
+			if len(tc.want) > 0 {
+				wantWrites = 1
+			}
+			if writes != wantWrites {
+				t.Fatalf("writes = %d, want %d", writes, wantWrites)
+			}
+		})
+	}
+}
+
+func TestPartialWriteFailures(t *testing.T) {
+	for _, operation := range []string{"append", "set", "delete"} {
+		t.Run(operation, func(t *testing.T) {
+			writes := 0
+			p := &Provider{HTTPClient: &http.Client{Transport: transportFunc(func(req *http.Request) (*http.Response, error) {
+				if req.Method == http.MethodGet {
+					sets := leasewebRecordSets{}
+					if operation == "delete" {
+						for _, name := range []string{"first", "second"} {
+							sets.ResourceRecordSets = append(sets.ResourceRecordSets, leasewebRecordSet{Name: name + ".example.com.", Type: "TXT", TTL: 60, Content: []string{"value"}})
+						}
+					}
+					return response(200, string(recordListJSON(t, sets))), nil
+				}
+				writes++
+				if writes == 2 {
+					return response(500, `{"errorMessage":"failure"}`), nil
+				}
+				if operation == "delete" {
+					return response(204, ""), nil
+				}
+				var set leasewebRecordSet
+				if err := json.NewDecoder(req.Body).Decode(&set); err != nil {
+					t.Fatal(err)
+				}
+				return response(201, string(recordSetJSON(t, set))), nil
+			})}}
+			call := p.AppendRecords
+			if operation == "set" {
+				call = p.SetRecords
+			}
+			if operation == "delete" {
+				call = p.DeleteRecords
+			}
+			got, err := call(t.Context(), "example.com.", []libdns.Record{libdns.TXT{Name: "first", Text: "value"}, libdns.TXT{Name: "second", Text: "value"}})
+			if err == nil || !strings.Contains(err.Error(), "HTTP 500") {
+				t.Fatalf("error = %v", err)
+			}
+			if len(got) != 1 || got[0].RR().Name != "first" || writes != 2 {
+				t.Fatalf("returned = %v, writes = %d", got, writes)
+			}
+		})
+	}
 }

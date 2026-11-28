@@ -8,7 +8,9 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/libdns/libdns"
 )
@@ -109,55 +111,60 @@ func (p *Provider) writeRecords(ctx context.Context, zone string, records []libd
 	return result, nil
 }
 
-// DeleteRecords removes matching values and leaves the other values in the set alone.
+// DeleteRecords removes matching records and leaves the others alone.
+// A zero TTL or an empty type or value matches any value for that field.
 // It returns the records that were deleted; records that are already absent are skipped.
 func (p *Provider) DeleteRecords(ctx context.Context, zone string, records []libdns.Record) ([]libdns.Record, error) {
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
-	sets, err := fromLibdns(zone, records)
-	if err != nil {
-		return nil, err
-	}
-	if len(sets) == 0 {
+	if len(records) == 0 {
 		return nil, nil
+	}
+	// Deletion preserves zero fields as wildcards; write-time TTL defaults and
+	// shared-TTL validation do not apply to these matching constraints.
+	requested := make([]libdns.RR, 0, len(records))
+	for _, record := range records {
+		rr := record.RR()
+		rr.Name = strings.TrimSuffix(libdns.AbsoluteName(rr.Name, zone), ".")
+		requested = append(requested, rr)
 	}
 	existing, err := p.listRecordSets(ctx, zone)
 	if err != nil {
 		return nil, err
 	}
 	var result []libdns.Record
-	for _, requested := range sets {
-		for _, old := range existing.ResourceRecordSets {
-			if !sameSet(old, requested) {
-				continue
-			}
-			remaining, removed := old, old
-			remaining.Content, removed.Content = nil, nil
-			for _, value := range old.Content {
-				if slices.Contains(requested.Content, value) {
-					removed.Content = append(removed.Content, value)
-				} else {
-					remaining.Content = append(remaining.Content, value)
-				}
-			}
-			if len(removed.Content) == 0 {
-				break
-			}
-			parsed, parseErr := fromLeaseweb(zone, leasewebRecordSets{ResourceRecordSets: []leasewebRecordSet{removed}})
-			if parseErr != nil {
-				return result, parseErr
-			}
-			if len(remaining.Content) == 0 {
-				err = p.deleteRecordSet(ctx, zone, old)
+	for _, old := range existing.ResourceRecordSets {
+		remaining, removed := old, old
+		remaining.Content, removed.Content = nil, nil
+		for _, value := range old.Content {
+			matches := slices.ContainsFunc(requested, func(rr libdns.RR) bool {
+				return strings.EqualFold(rr.Name, strings.TrimSuffix(old.Name, ".")) &&
+					(rr.Type == "" || rr.Type == old.Type) &&
+					(rr.TTL == 0 || rr.TTL == time.Duration(old.TTL)*time.Second) &&
+					(rr.Data == "" || rr.Data == value)
+			})
+			if matches {
+				removed.Content = append(removed.Content, value)
 			} else {
-				err = p.updateRecordSet(ctx, zone, remaining)
+				remaining.Content = append(remaining.Content, value)
 			}
-			if err != nil {
-				return result, err
-			}
-			result = append(result, parsed...)
-			break
 		}
+		if len(removed.Content) == 0 {
+			continue
+		}
+		parsed, parseErr := fromLeaseweb(zone, leasewebRecordSets{ResourceRecordSets: []leasewebRecordSet{removed}})
+		if parseErr != nil {
+			return result, parseErr
+		}
+		if len(remaining.Content) == 0 {
+			err = p.deleteRecordSet(ctx, zone, old)
+		} else {
+			err = p.updateRecordSet(ctx, zone, remaining)
+		}
+		if err != nil {
+			return result, err
+		}
+		result = append(result, parsed...)
 	}
 	return result, nil
 }

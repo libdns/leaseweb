@@ -20,7 +20,7 @@ Place the API key in the configuration as `APIKey`.
 - Leaseweb does not expect a trailing dot in the zone; libdns provides one, so we remove it. Zones without a trailing dot work too.
 
 `GetRecords` returns typed libdns records; use `record.RR()` to access the common fields.
-`AppendRecords` keeps existing values, `SetRecords` replaces each supplied name/type set, and `DeleteRecords` removes only matching values. Changes across multiple sets are not atomic: earlier changes may remain if a later request fails.
+`AppendRecords` keeps existing values, `SetRecords` replaces each supplied name/type set, and `DeleteRecords` removes matching records. For deletion, a zero TTL or an empty type or value matches any value for that field; the record name must still match. Changes across multiple sets are not atomic: earlier changes may remain if a later request fails.
 
 ## Compiling
 
