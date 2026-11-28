@@ -13,6 +13,7 @@ import (
 )
 
 const (
+	apiBaseURL       = "https://api.leaseweb.com"
 	requestTimeout   = 30 * time.Second
 	maxResponseBytes = 10 << 20 // 10 MiB, including trailing data.
 )
@@ -33,7 +34,7 @@ func (p *Provider) httpClient() *http.Client {
 }
 
 func (p *Provider) request(ctx context.Context, method, zone string, set *leasewebRecordSet, body interface{}) (*http.Response, error) {
-	endpoint := "https://api.leaseweb.com/hosting/v2/domains/" + url.PathEscape(strings.TrimSuffix(zone, ".")) + "/resourceRecordSets"
+	endpoint := apiBaseURL + "/hosting/v2/domains/" + url.PathEscape(strings.TrimSuffix(zone, ".")) + "/resourceRecordSets"
 	if set != nil {
 		endpoint += "/" + url.PathEscape(set.Name) + "/" + url.PathEscape(set.Type)
 	}
