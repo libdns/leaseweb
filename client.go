@@ -55,7 +55,7 @@ func (p *Provider) request(ctx context.Context, method, zone string, set *leasew
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		defer res.Body.Close()
-		return nil, fmt.Errorf("Leaseweb API returned HTTP %d (%s)", res.StatusCode, http.StatusText(res.StatusCode))
+		return nil, fmt.Errorf("Leaseweb API returned HTTP %d (%s) for %s", res.StatusCode, http.StatusText(res.StatusCode), method)
 	}
 	return res, nil
 }

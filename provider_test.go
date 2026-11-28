@@ -47,7 +47,7 @@ func TestRecordRoundTrip(t *testing.T) {
 }
 
 func TestConversionValidation(t *testing.T) {
-	_, err := fromLibdns("example.com.", []libdns.Record{libdns.TXT{Name: "@", TTL: time.Minute}, libdns.TXT{Name: "@", TTL: 2 * time.Minute}})
+	_, err := fromLibdns("example.com.", []libdns.Record{libdns.TXT{Name: "@", TTL: time.Minute}, libdns.TXT{Name: "@", TTL: 5 * time.Minute}})
 	if err == nil {
 		t.Fatal("expected conflicting TTL error")
 	}
@@ -190,5 +190,22 @@ func TestContextCancellation(t *testing.T) {
 	client := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) { return nil, r.Context().Err() })}
 	if _, err := (&Provider{HTTPClient: client}).GetRecords(ctx, "example.com."); !errors.Is(err, context.Canceled) {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestLeasewebTTLs(t *testing.T) {
+	for _, seconds := range []int{60, 300, 1800, 3600, 14400, 28800, 43200, 86400, 0, 120, -1} {
+		records := []libdns.Record{libdns.TXT{Name: "@", Text: "test", TTL: time.Duration(seconds) * time.Second}}
+		sets, err := fromLibdns("example.com.", records)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := seconds
+		if seconds == 0 || seconds == 120 || seconds == -1 {
+			want = 60
+		}
+		if sets[0].TTL != want {
+			t.Errorf("input TTL %d: got %d, want %d", seconds, sets[0].TTL, want)
+		}
 	}
 }

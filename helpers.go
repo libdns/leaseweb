@@ -2,11 +2,15 @@ package leaseweb
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/libdns/libdns"
 )
+
+// Leaseweb accepts only these TTL values.
+var supportedTTLs = []int{60, 300, 1800, 3600, 14400, 28800, 43200, 86400}
 
 func fromLibdns(zone string, records []libdns.Record) ([]leasewebRecordSet, error) {
 	var sets []leasewebRecordSet
@@ -15,8 +19,9 @@ func fromLibdns(zone string, records []libdns.Record) ([]leasewebRecordSet, erro
 		rr := record.RR()
 		name := strings.TrimSuffix(libdns.AbsoluteName(rr.Name, zone), ".") + "."
 		ttl := int(rr.TTL / time.Second)
-		if ttl == 0 {
-			ttl = 60
+		if !slices.Contains(supportedTTLs, ttl) {
+			// Keep upstream's short default for ACME challenges.
+			ttl = supportedTTLs[0]
 		}
 		key := name + "/" + rr.Type
 		if i, ok := indices[key]; ok {
