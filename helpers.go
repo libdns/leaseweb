@@ -2,85 +2,55 @@ package leaseweb
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/libdns/libdns"
 )
 
 func fromLibdns(zone string, records []libdns.Record) ([]leasewebRecordSet, error) {
-	var recordsInfo = []struct {
-		libdnsRecord libdns.Record
-		consumed     bool
-	}{}
+	var sets []leasewebRecordSet
+	indices := make(map[string]int)
 	for _, record := range records {
-		recordsInfo = append(recordsInfo, struct {
-			libdnsRecord libdns.Record
-			consumed     bool
-		}{
-			libdnsRecord: record,
-			consumed:     false,
-		})
-	}
-
-	var errors []string
-	var recordSets []leasewebRecordSet
-
-	for currentIdx := 0; currentIdx < len(recordsInfo); currentIdx++ {
-		var currentRecordInfo = &recordsInfo[currentIdx]
-
-		if currentRecordInfo.consumed {
-			continue
+		rr := record.RR()
+		name := strings.TrimSuffix(libdns.AbsoluteName(rr.Name, zone), ".") + "."
+		ttl := int(rr.TTL / time.Second)
+		if ttl == 0 {
+			ttl = 60
 		}
-		currentRecordInfo.consumed = true
-
-		var newRecordSet = leasewebRecordSet{
-			Name:    currentRecordInfo.libdnsRecord.Name,
-			Type:    currentRecordInfo.libdnsRecord.Type,
-			TTL:     int(currentRecordInfo.libdnsRecord.TTL.Seconds()),
-			Content: []string{currentRecordInfo.libdnsRecord.Value},
-		}
-
-		for otherIdx := 0; otherIdx < len(recordsInfo); otherIdx++ {
-			var otherRecordInfo = &recordsInfo[otherIdx]
-			if otherIdx == currentIdx {
-				continue
+		key := name + "/" + rr.Type
+		if i, ok := indices[key]; ok {
+			if sets[i].TTL != ttl {
+				return nil, fmt.Errorf("different TTL values for %s: %d and %d", name, sets[i].TTL, ttl)
 			}
-
-			if otherRecordInfo.libdnsRecord.Name == newRecordSet.Name && otherRecordInfo.libdnsRecord.Type == currentRecordInfo.libdnsRecord.Type {
-				otherRecordInfo.consumed = true
-
-				var otherTTL = int(otherRecordInfo.libdnsRecord.TTL.Seconds())
-				if otherTTL != newRecordSet.TTL {
-					errors = append(errors, fmt.Sprintf("Found different TTL values for %s: %d and %d.", newRecordSet.Name, newRecordSet.TTL, otherTTL))
-				}
-
-				newRecordSet.Content = append(newRecordSet.Content, otherRecordInfo.libdnsRecord.Value)
-			}
+			sets[i].Content = append(sets[i].Content, rr.Data)
+		} else {
+			indices[key] = len(sets)
+			sets = append(sets, leasewebRecordSet{Name: name, Type: rr.Type, TTL: ttl, Content: []string{rr.Data}})
 		}
-
-		newRecordSet.Name = newRecordSet.Name + "."
-		recordSets = append(recordSets, newRecordSet)
 	}
-
-	if len(errors) > 0 {
-		return nil, fmt.Errorf("%v", errors)
-	}
-
-	return recordSets, nil
+	return sets, nil
 }
 
-func fromLeaseweb(recordSets leasewebRecordSets) []libdns.Record {
+func fromLeaseweb(zone string, recordSets leasewebRecordSets) ([]libdns.Record, error) {
 	var records []libdns.Record
-	for _, resourceRecordSet := range recordSets.ResourceRecordSets {
-		for _, content := range resourceRecordSet.Content {
-			record := libdns.Record{
-				Name:  resourceRecordSet.Name,
-				Value: content,
-				Type:  resourceRecordSet.Type,
-				TTL:   time.Duration(resourceRecordSet.TTL) * time.Second,
+	for _, set := range recordSets.ResourceRecordSets {
+		name := libdns.RelativeName(set.Name, zone)
+		if name == "" {
+			name = "@"
+		}
+		for _, content := range set.Content {
+			rr := libdns.RR{Name: name, Data: content, Type: set.Type, TTL: time.Duration(set.TTL) * time.Second}
+			record, err := rr.Parse()
+			if err != nil {
+				return nil, fmt.Errorf("parsing %s %s: %w", set.Name, set.Type, err)
 			}
 			records = append(records, record)
 		}
 	}
-	return records
+	return records, nil
+}
+
+func sameSet(a, b leasewebRecordSet) bool {
+	return strings.EqualFold(strings.TrimSuffix(a.Name, "."), strings.TrimSuffix(b.Name, ".")) && a.Type == b.Type
 }

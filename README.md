@@ -1,37 +1,16 @@
-Leaseweb provider for [`libdns`](https://github.com/libdns/libdns)
-=======================
+# Leaseweb provider for libdns
 
-[![Go Reference](https://pkg.go.dev/badge/test.svg)](https://pkg.go.dev/github.com/libdns/leaseweb)
+[![Go Reference](https://pkg.go.dev/badge/github.com/libdns/leaseweb.svg)](https://pkg.go.dev/github.com/libdns/leaseweb)
 
-This package implements the [libdns interfaces](https://github.com/libdns/libdns) for [Leaseweb](https://leaseweb.com/), allowing you to manage DNS records.
+Manage your Leaseweb DNS records with [libdns](https://github.com/libdns/libdns).
+This version uses libdns v1.1.1 and requires Go 1.23 or newer.
 
-## Usage
+## Getting started
 
-Generate an API Key via the [Leaseweb customer portal](https://secure.leaseweb.com/); under Administration -> API Key.
+Create an API key in the [Leaseweb customer portal](https://secure.leaseweb.com/)
+under **Administration → API Key**. Pass it to the provider as `APIKey`.
 
-Place API Key in the configuration as `APIKey`.
-
-## Gotcha's
-
-- Leaseweb expects full domain (sub.example.com); where libdns does not (sub as name and example.com as zone).
-- libdns might providea TTL of 0; Leaseweb validates on their supported values (defauling to 60 for now).
-- Leaseweb does not expect a trailing dot in the zone; libdns provides one, so we remove it.
-
-## Compiling
-
-### Docker
-
-Run:
-
-```
-docker run --rm -it -v "$PWD":/go/src/leaseweb -w /go/src/leaseweb golang:1.16
-```
-
-which will drop you in an interactive bash prompt where `go` and friends are available.
-
-For example you can build the code with `go build`.
-
-## Example
+Here's how to list the records for a domain:
 
 ```go
 package main
@@ -39,19 +18,73 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
+
 	"github.com/libdns/leaseweb"
 )
 
 func main() {
-	provider := leaseweb.Provider{APIKey: "<LEASEWEB API KEY>"}
+	provider := leaseweb.Provider{APIKey: os.Getenv("LEASEWEB_API_KEY")}
 
-	records, err  := provider.GetRecords(context.TODO(), "example.com")
+	records, err := provider.GetRecords(context.Background(), "example.com.")
 	if err != nil {
-		fmt.Println(err.Error())
+		fmt.Fprintln(os.Stderr, err)
+		return
 	}
 
 	for _, record := range records {
-		fmt.Printf("%s %v %s %s\n", record.Name, record.TTL.Seconds(), record.Type, record.Value)
+		rr := record.RR()
+		fmt.Printf("%s %v %s %s\n", rr.Name, rr.TTL.Seconds(), rr.Type, rr.Data)
 	}
 }
 ```
+
+Set `LEASEWEB_API_KEY` in the environment before running the example.
+
+## A few things to know
+
+- Use `sub` for `sub.example.com` and `@` for the domain itself. The provider
+  converts those names to the format Leaseweb expects.
+- Zones work with or without the trailing dot, so `example.com.` and
+  `example.com` are both fine.
+- A TTL of zero defaults to 60 seconds. Adding a value to an existing record set
+  keeps that set's TTL.
+
+`GetRecords` returns typed libdns records. Use `record.RR()` if you just need the
+name, type, TTL, and value, as in the example above.
+
+`AppendRecords` adds values and keeps what's already there. `SetRecords` replaces
+all values for each name/type pair you pass in. `DeleteRecords` removes only the
+matching values and leaves the others alone.
+
+Changes across multiple record sets aren't atomic. If a later request fails,
+earlier changes may already have been applied.
+
+## HTTP requests
+
+Requests time out after 30 seconds and don't follow redirects. Record-list
+responses are limited to 10 MiB. API errors include the HTTP status, but leave
+out the response body so it doesn't end up in your logs.
+
+You can set `HTTPClient` before using the provider if you need a custom transport
+or a shorter timeout. Redirects are still blocked, and the timeout can't exceed
+30 seconds. A custom transport needs to respect the request's context.
+
+## Building and testing
+
+From this directory, run:
+
+```sh
+go build ./...
+go test ./...
+go vet ./...
+```
+
+If you'd rather use Docker, open a shell with Go available:
+
+```sh
+docker run --rm -it -v "$PWD":/go/src/leaseweb -w /go/src/leaseweb golang:1.23
+```
+
+Then run the same commands inside the container. The tests use mocked API
+responses; they don't change live DNS records.

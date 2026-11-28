@@ -1,7 +1,6 @@
 package leaseweb
 
-// Structs for easy json marshalling.
-// Only declare fields that are used.
+// Leaseweb API models. Only the fields used by this package are included.
 type leasewebRecordSet struct {
 	Name    string   `json:"name"`
 	Type    string   `json:"type"`
@@ -13,16 +12,16 @@ type leasewebRecordSets struct {
 	ResourceRecordSets []leasewebRecordSet `json:"resourceRecordSets"`
 }
 
-// Errors
+// Leaseweb API error fields.
 type leasewebHttpError struct {
 	ErrorMessage  string `json:"errorMessage"`
 	UserMessage   string `json:"userMessage"`
 	CorrelationId string `json:"correlationId"`
-	// Its not a string but an json object.
+	// The API returns an object here.
 	ErrorDetails string `json:"errorDetails"`
 }
 
-// updateRecordSet
+// Request body for updating a record set.
 // https://developer.leaseweb.com/api-docs/domains_v2.html#operation/put/domains/{domainName}/resourceRecordSets/{name}/{type}
 type updateRecordSetRequest struct {
 	Content []string `json:"content"`

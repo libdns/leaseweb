@@ -1,0 +1,194 @@
+package leaseweb
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/netip"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/libdns/libdns"
+)
+
+type transportFunc func(*http.Request) (*http.Response, error)
+
+func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestRecordRoundTrip(t *testing.T) {
+	records := []libdns.Record{
+		libdns.Address{Name: "@", TTL: time.Minute, IP: netip.MustParseAddr("192.0.2.1")},
+		libdns.Address{Name: "www", TTL: time.Minute, IP: netip.MustParseAddr("2001:db8::1")},
+		libdns.TXT{Name: "_acme-challenge", TTL: time.Minute, Text: "challenge"},
+		libdns.MX{Name: "@", TTL: time.Minute, Preference: 10, Target: "mail.example.com."},
+		libdns.SRV{Name: "@", TTL: time.Minute, Service: "sip", Transport: "tcp", Priority: 10, Weight: 5, Port: 5060, Target: "sip.example.com."},
+		libdns.RR{Name: "@", TTL: time.Minute, Type: "CUSTOM", Data: "opaque"},
+	}
+	for _, zone := range []string{"example.com", "example.com."} {
+		sets, err := fromLibdns(zone, records)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sets[0].Name != "example.com." || sets[2].Name != "_acme-challenge.example.com." {
+			t.Fatalf("unexpected names: %+v", sets)
+		}
+		got, err := fromLeaseweb(zone, leasewebRecordSets{ResourceRecordSets: sets})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, records) {
+			t.Fatalf("round trip: got %#v, want %#v", got, records)
+		}
+	}
+}
+
+func TestConversionValidation(t *testing.T) {
+	_, err := fromLibdns("example.com.", []libdns.Record{libdns.TXT{Name: "@", TTL: time.Minute}, libdns.TXT{Name: "@", TTL: 2 * time.Minute}})
+	if err == nil {
+		t.Fatal("expected conflicting TTL error")
+	}
+	_, err = fromLeaseweb("example.com.", leasewebRecordSets{ResourceRecordSets: []leasewebRecordSet{{Name: "example.com.", Type: "A", Content: []string{"invalid"}}}})
+	if err == nil {
+		t.Fatal("expected invalid address error")
+	}
+}
+
+func TestRecordOperations(t *testing.T) {
+	for _, tc := range []struct {
+		name                            string
+		existing, input, want, returned []string
+		method                          string
+	}{
+		{"append existing", []string{"old"}, []string{"new"}, []string{"old", "new"}, []string{"new"}, "PUT"},
+		{"append duplicate", []string{"old"}, []string{"old"}, nil, nil, ""},
+		{"append new", nil, []string{"new"}, []string{"new"}, []string{"new"}, "POST"},
+		{"set existing", []string{"old"}, []string{"new", "second"}, []string{"new", "second"}, []string{"new", "second"}, "PUT"},
+		{"set new", nil, []string{"new"}, []string{"new"}, []string{"new"}, "POST"},
+		{"delete one", []string{"old", "new"}, []string{"new"}, []string{"old"}, []string{"new"}, "PUT"},
+		{"delete last", []string{"old"}, []string{"old"}, nil, []string{"old"}, "DELETE"},
+		{"delete absent", []string{"old"}, []string{"missing"}, nil, nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writes := 0
+			client := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+				if r.Header.Get(LeasewebApiKeyHeader) != "test" {
+					t.Error("missing API key")
+				}
+				base := "/hosting/v2/domains/example.com/resourceRecordSets"
+				response := ""
+				if r.Method == "GET" {
+					if r.URL.Path != base {
+						t.Errorf("path = %s", r.URL.Path)
+					}
+					sets := leasewebRecordSets{}
+					if tc.existing != nil {
+						sets.ResourceRecordSets = []leasewebRecordSet{{Name: "_acme-challenge.example.com.", Type: "TXT", TTL: 300, Content: tc.existing}}
+					}
+					data, _ := json.Marshal(sets)
+					response = string(data)
+				} else {
+					writes++
+					if r.Method != tc.method {
+						t.Errorf("method = %s, want %s", r.Method, tc.method)
+					}
+					path := base
+					if r.Method != "POST" {
+						path += "/_acme-challenge.example.com./TXT"
+					}
+					if r.URL.Path != path {
+						t.Errorf("path = %s", r.URL.Path)
+					}
+					if r.Method != "DELETE" {
+						var set leasewebRecordSet
+						if err := json.NewDecoder(r.Body).Decode(&set); err != nil {
+							t.Fatal(err)
+						}
+						if !reflect.DeepEqual(set.Content, tc.want) {
+							t.Errorf("content = %v, want %v", set.Content, tc.want)
+						}
+						ttl := 60
+						if strings.HasPrefix(tc.name, "delete") || tc.name == "append existing" {
+							ttl = 300
+						}
+						if set.TTL != ttl {
+							t.Errorf("TTL = %d, want %d", set.TTL, ttl)
+						}
+					}
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(response)), Header: make(http.Header)}, nil
+			})}
+			p := &Provider{APIKey: "test", HTTPClient: client}
+			var input []libdns.Record
+			for _, value := range tc.input {
+				input = append(input, libdns.TXT{Name: "_acme-challenge", Text: value})
+			}
+			operation := p.SetRecords
+			if strings.HasPrefix(tc.name, "append") {
+				operation = p.AppendRecords
+			}
+			if strings.HasPrefix(tc.name, "delete") {
+				operation = p.DeleteRecords
+			}
+			got, err := operation(context.Background(), "example.com.", input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var values []string
+			for _, r := range got {
+				txt, ok := r.(libdns.TXT)
+				if !ok {
+					t.Fatalf("unexpected type %T", r)
+				}
+				values = append(values, txt.Text)
+			}
+			if !reflect.DeepEqual(values, tc.returned) {
+				t.Errorf("returned = %v, want %v", values, tc.returned)
+			}
+			expectedWrites := 1
+			if tc.method == "" {
+				expectedWrites = 0
+			}
+			if writes != expectedWrites {
+				t.Errorf("writes = %d, want %d", writes, expectedWrites)
+			}
+		})
+	}
+}
+
+func TestRequestErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		err    error
+	}{
+		{name: "transport", err: errors.New("network failure")},
+		{name: "API", status: 401, body: `{"errorMessage":"unauthorized"}`},
+		{name: "JSON", status: 200, body: `{`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+				if tc.err != nil {
+					return nil, tc.err
+				}
+				return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+			})}
+			if _, err := (&Provider{HTTPClient: client}).GetRecords(context.Background(), "example.com."); err == nil {
+				t.Fatal("expected error")
+			}
+		})
+	}
+}
+
+func TestContextCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	client := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) { return nil, r.Context().Err() })}
+	if _, err := (&Provider{HTTPClient: client}).GetRecords(ctx, "example.com."); !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v", err)
+	}
+}
