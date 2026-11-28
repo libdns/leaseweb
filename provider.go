@@ -138,10 +138,20 @@ func (p *Provider) DeleteRecords(ctx context.Context, zone string, records []lib
 		remaining.Content, removed.Content = nil, nil
 		for _, value := range old.Content {
 			matches := slices.ContainsFunc(requested, func(rr libdns.RR) bool {
-				return strings.EqualFold(rr.Name, strings.TrimSuffix(old.Name, ".")) &&
-					(rr.Type == "" || rr.Type == old.Type) &&
-					(rr.TTL == 0 || rr.TTL == time.Duration(old.TTL)*time.Second) &&
-					(rr.Data == "" || rr.Data == value)
+				if !strings.EqualFold(rr.Name, strings.TrimSuffix(old.Name, ".")) {
+					return false
+				}
+				// Empty fields are wildcards; only check fields the caller supplied.
+				if rr.Type != "" && rr.Type != old.Type {
+					return false
+				}
+				if rr.TTL != 0 && rr.TTL != time.Duration(old.TTL)*time.Second {
+					return false
+				}
+				if rr.Data != "" && rr.Data != value {
+					return false
+				}
+				return true
 			})
 			if matches {
 				removed.Content = append(removed.Content, value)
