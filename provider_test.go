@@ -88,7 +88,7 @@ func TestRecordOperations(t *testing.T) {
 					if tc.existing != nil {
 						sets.ResourceRecordSets = []leasewebRecordSet{{Name: "_acme-challenge.example.com.", Type: "TXT", TTL: 300, Content: tc.existing}}
 					}
-					data, _ := json.Marshal(sets)
+					data := recordListJSON(t, sets)
 					response = string(data)
 				} else {
 					writes++
@@ -119,7 +119,7 @@ func TestRecordOperations(t *testing.T) {
 						}
 					}
 				}
-				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(response)), Header: make(http.Header)}, nil
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(response)), Header: http.Header{"Content-Type": {"application/json"}}}, nil
 			})}
 			p := &Provider{APIKey: "test", HTTPClient: client}
 			var input []libdns.Record
@@ -208,4 +208,24 @@ func TestLeasewebTTLs(t *testing.T) {
 			t.Errorf("input TTL %d: got %d, want %d", seconds, sets[0].TTL, want)
 		}
 	}
+}
+
+// Include the metadata required by Leaseweb's OpenAPI response schema.
+func recordListJSON(t *testing.T, sets leasewebRecordSets) []byte {
+	t.Helper()
+	records := make([]map[string]any, 0, len(sets.ResourceRecordSets))
+	for _, set := range sets.ResourceRecordSets {
+		records = append(records, map[string]any{
+			"name": set.Name, "type": set.Type, "content": set.Content, "ttl": set.TTL,
+			"editable": true, "_links": map[string]any{"self": map[string]string{"href": ""}, "collection": map[string]string{"href": ""}},
+		})
+	}
+	data, err := json.Marshal(map[string]any{
+		"resourceRecordSets": records,
+		"_links":             map[string]any{"self": map[string]string{"href": ""}, "parent": map[string]string{"href": ""}, "validateSet": map[string]string{"href": ""}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
 }

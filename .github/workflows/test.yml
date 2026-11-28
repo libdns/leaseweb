@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        go: ['1.23.x', 'stable']
+        go: ['1.26.x', 'stable']
     env:
       GOTOOLCHAIN: local
       CGO_ENABLED: '1'

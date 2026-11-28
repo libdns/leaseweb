@@ -5,7 +5,7 @@ Leaseweb provider for [`libdns`](https://github.com/libdns/libdns)
 
 This package implements the [libdns interfaces](https://github.com/libdns/libdns) for [Leaseweb](https://leaseweb.com/), allowing you to manage DNS records.
 
-Requires Go 1.23 or newer and libdns v1.1.1.
+Requires Go 1.26 or newer and libdns v1.1.1.
 
 ## Usage
 
@@ -29,14 +29,14 @@ Place the API key in the configuration as `APIKey`.
 Run:
 
 ```
-docker run --rm -it -v "$PWD":/go/src/leaseweb -w /go/src/leaseweb golang:1.23
+docker run --rm -it -v "$PWD":/go/src/leaseweb -w /go/src/leaseweb golang:1.26
 ```
 
 which will drop you in an interactive bash prompt where `go` and friends are available.
 
 For example, you can build the code with `go build`. Run `go test ./...` and `go vet ./...` to check it.
 
-The tests use mocked API responses and do not change live DNS records. GitHub Actions runs the tests with race detection and `go vet` on every push and pull request, using Go 1.23 and the latest stable Go release. No API key is needed.
+The tests use mocked API responses and do not change live DNS records. GitHub Actions runs the tests with race detection and `go vet` on every push and pull request, using Go 1.26 and the latest stable Go release. No API key is needed.
 
 ## Example
 
@@ -68,8 +68,10 @@ func main() {
 
 ## HTTP requests
 
-Requests time out after 30 seconds and don't follow redirects. Record-list
-responses are limited to 10 MiB. API errors include the HTTP status, but leave
+API calls use the official [Leaseweb Go SDK](https://github.com/leaseweb/leaseweb-go-sdk/tree/main/dns).
+
+Requests time out after 30 seconds and don't follow redirects.
+API errors include the HTTP status, but leave
 out the response body so it doesn't end up in your logs.
 
 You can set `HTTPClient` before using the provider if you need a custom transport

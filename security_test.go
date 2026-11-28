@@ -17,7 +17,7 @@ import (
 )
 
 func response(status int, body string) *http.Response {
-	return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}
+	return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}
 }
 
 func TestRedirectsNeverForwardCredentials(t *testing.T) {
@@ -65,7 +65,7 @@ func TestTimeoutPolicy(t *testing.T) {
 	}
 }
 
-func TestResponseLimitsAndSanitization(t *testing.T) {
+func TestResponseSanitization(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		status     int
@@ -73,8 +73,7 @@ func TestResponseLimitsAndSanitization(t *testing.T) {
 	}{
 		{"API error", 401, "test-secret\nforged-log-entry", "HTTP 401"},
 		{"JSON type error", 200, `{"resourceRecordSets":[{"ttl":"test-secret"}]}`, "invalid Leaseweb"},
-		{"oversize", 200, `{"resourceRecordSets":[]}` + strings.Repeat(" ", maxResponseBytes), "exceeds"},
-		{"valid", 200, `{"resourceRecordSets":[]}`, ""},
+		{"valid", 200, `{"_links":{"self":{"href":""},"parent":{"href":""},"validateSet":{"href":""}},"resourceRecordSets":[]}`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := &Provider{HTTPClient: &http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) { return response(tc.status, tc.body), nil })}}
@@ -105,10 +104,10 @@ func TestConcurrentChallengeUpdates(t *testing.T) {
 		defer mu.Unlock()
 		switch req.Method {
 		case http.MethodGet:
-			body, _ := json.Marshal(leasewebRecordSets{ResourceRecordSets: []leasewebRecordSet{{Name: "_acme-challenge.example.com.", Type: "TXT", TTL: 60, Content: values}}})
+			body := recordListJSON(t, leasewebRecordSets{ResourceRecordSets: []leasewebRecordSet{{Name: "_acme-challenge.example.com.", Type: "TXT", TTL: 60, Content: values}}})
 			return response(200, string(body)), nil
 		case http.MethodPut:
-			var update updateRecordSetRequest
+			var update leasewebRecordSet
 			if err := json.NewDecoder(req.Body).Decode(&update); err != nil {
 				return nil, err
 			}
@@ -123,9 +122,7 @@ func TestConcurrentChallengeUpdates(t *testing.T) {
 		var wg sync.WaitGroup
 		start := make(chan struct{})
 		for i := range count {
-			wg.Add(1)
-			go func(i int) {
-				defer wg.Done()
+			wg.Go(func() {
 				<-start
 				records := []libdns.Record{libdns.TXT{Name: "_acme-challenge", Text: fmt.Sprintf("token-%d", i)}}
 				operation := p.AppendRecords
@@ -135,7 +132,7 @@ func TestConcurrentChallengeUpdates(t *testing.T) {
 				if _, err := operation(context.Background(), "example.com.", records); err != nil {
 					t.Error(err)
 				}
-			}(i)
+			})
 		}
 		close(start)
 		wg.Wait()
@@ -152,5 +149,29 @@ func TestConcurrentChallengeUpdates(t *testing.T) {
 	run(true)
 	if len(values) != 1 || values[0] != "unrelated" {
 		t.Fatalf("cleanup changed neighboring record: %v", values)
+	}
+}
+
+func TestWriteResponseSanitization(t *testing.T) {
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
+		t.Run(method, func(t *testing.T) {
+			p := &Provider{HTTPClient: &http.Client{Transport: transportFunc(func(req *http.Request) (*http.Response, error) {
+				if req.Method != method {
+					t.Fatalf("method = %s, want %s", req.Method, method)
+				}
+				return response(400, `{"errorMessage":"test-secret"}`), nil
+			})}}
+			operation := p.createRecordSet
+			if method == http.MethodPut {
+				operation = p.updateRecordSet
+			}
+			if method == http.MethodDelete {
+				operation = p.deleteRecordSet
+			}
+			err := operation(t.Context(), "example.com.", leasewebRecordSet{Name: "example.com.", Type: "TXT", TTL: 60, Content: []string{"value"}})
+			if err == nil || !strings.Contains(err.Error(), "HTTP 400") || strings.Contains(err.Error(), "test-secret") {
+				t.Fatalf("error = %v", err)
+			}
+		})
 	}
 }

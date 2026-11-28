@@ -1,21 +1,19 @@
 package leaseweb
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
+
+	dns "github.com/leaseweb/leaseweb-go-sdk/dns/v2"
 )
 
 const (
-	apiBaseURL       = "https://api.leaseweb.com"
-	requestTimeout   = 30 * time.Second
-	maxResponseBytes = 10 << 20 // 10 MiB, including trailing data.
+	apiBaseURL     = "https://api.leaseweb.com"
+	requestTimeout = 30 * time.Second
 )
 
 func (p *Provider) httpClient() *http.Client {
@@ -33,83 +31,68 @@ func (p *Provider) httpClient() *http.Client {
 	return &client
 }
 
-func (p *Provider) request(ctx context.Context, method, zone string, set *leasewebRecordSet, body interface{}) (*http.Response, error) {
-	endpoint := apiBaseURL + "/hosting/v2/domains/" + url.PathEscape(strings.TrimSuffix(zone, ".")) + "/resourceRecordSets"
-	if set != nil {
-		endpoint += "/" + url.PathEscape(set.Name) + "/" + url.PathEscape(set.Type)
-	}
-	var buffer bytes.Buffer
-	if body != nil {
-		if err := json.NewEncoder(&buffer).Encode(body); err != nil {
-			return nil, err
+func (p *Provider) api() dns.DnsAPI {
+	cfg := dns.NewConfiguration()
+	cfg.Servers = dns.ServerConfigurations{{URL: apiBaseURL + "/hosting/v2"}}
+	cfg.HTTPClient = p.httpClient()
+	cfg.AddDefaultHeader(LeasewebApiKeyHeader, p.APIKey)
+	return dns.NewAPIClient(cfg).DnsAPI
+}
+
+func apiError(res *http.Response, err error) error {
+	if res != nil {
+		defer res.Body.Close()
+		// The API may echo credentials or DNS values. Never expose its error body.
+		if res.StatusCode < 200 || res.StatusCode >= 300 {
+			return fmt.Errorf("Leaseweb API returned HTTP %d (%s)", res.StatusCode, http.StatusText(res.StatusCode))
 		}
 	}
-	req, err := http.NewRequestWithContext(ctx, method, endpoint, &buffer)
-	if err != nil {
-		return nil, err
+	if _, ok := errors.AsType[*dns.GenericOpenAPIError](err); ok {
+		// SDK decoding errors may also contain response values.
+		return errors.New("invalid Leaseweb API response")
 	}
-	req.Header.Set(LeasewebApiKeyHeader, p.APIKey)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	res, err := p.httpClient().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		defer res.Body.Close()
-		// Keep the operation and status for debugging, but omit the response body:
-		// the API may echo credentials or DNS values that should not reach logs.
-		return nil, fmt.Errorf("Leaseweb API returned HTTP %d (%s) for %s", res.StatusCode, http.StatusText(res.StatusCode), method)
-	}
-	return res, nil
+	return err
 }
 
 func (p *Provider) listRecordSets(ctx context.Context, zone string) (leasewebRecordSets, error) {
-	res, err := p.request(ctx, http.MethodGet, zone, nil, nil)
-	if err != nil {
+	api := p.api()
+	result, res, err := api.GetResourceRecordSetList(ctx, strings.TrimSuffix(zone, ".")).Execute()
+	if err = apiError(res, err); err != nil {
 		return leasewebRecordSets{}, err
 	}
-	defer res.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(res.Body, maxResponseBytes+1))
-	if err != nil {
-		return leasewebRecordSets{}, fmt.Errorf("reading Leaseweb response: %w", err)
+	if result == nil {
+		return leasewebRecordSets{}, errors.New("invalid Leaseweb record-list response")
 	}
-	if len(data) > maxResponseBytes {
-		return leasewebRecordSets{}, fmt.Errorf("Leaseweb response exceeds %d bytes", maxResponseBytes)
-	}
-	var sets leasewebRecordSets
-	if err := json.Unmarshal(data, &sets); err != nil {
-		// JSON errors can include response values. Keep those out of logs.
-		return leasewebRecordSets{}, fmt.Errorf("invalid Leaseweb record-list response")
+	sets := leasewebRecordSets{ResourceRecordSets: make([]leasewebRecordSet, 0, len(result.ResourceRecordSets))}
+	for _, set := range result.ResourceRecordSets {
+		sets.ResourceRecordSets = append(sets.ResourceRecordSets, leasewebRecordSet{
+			Name: set.Name, Type: string(set.Type), TTL: int(set.Ttl), Content: set.Content,
+		})
 	}
 	return sets, nil
 }
 
 func (p *Provider) createRecordSet(ctx context.Context, zone string, set leasewebRecordSet) error {
-	res, err := p.request(ctx, http.MethodPost, zone, nil, set)
-	if err != nil {
-		return err
-	}
-	return res.Body.Close()
+	api := p.api()
+	_, res, err := api.CreateResourceRecordSet(ctx, strings.TrimSuffix(zone, ".")).ResourceRecordSet(dns.ResourceRecordSet{
+		Name: set.Name, Type: dns.ResourceRecordSetType(set.Type), Content: set.Content, Ttl: dns.Ttl(set.TTL),
+	}).Execute()
+	return apiError(res, err)
 }
 
 // Leaseweb replaces the entire set, so callers must include any values they want to keep.
 // https://developer.leaseweb.com/api-docs/domains_v2.html#operation/put/domains/{domainName}/resourceRecordSets/{name}/{type}
 func (p *Provider) updateRecordSet(ctx context.Context, zone string, set leasewebRecordSet) error {
-	res, err := p.request(ctx, http.MethodPut, zone, &set, updateRecordSetRequest{Content: set.Content, TTL: set.TTL})
-	if err != nil {
-		return err
-	}
-	return res.Body.Close()
+	api := p.api()
+	_, res, err := api.UpdateResourceRecordSet(ctx, strings.TrimSuffix(zone, "."), set.Name, set.Type).
+		UpdateResourceRecordSetOpts(dns.UpdateResourceRecordSetOpts{Content: set.Content, Ttl: dns.Ttl(set.TTL)}).Execute()
+	return apiError(res, err)
 }
 
 // DELETE removes the entire record set. DeleteRecords uses PUT instead when other values remain.
 // https://developer.leaseweb.com/api-docs/domains_v2.html#operation/delete/domains/{domainName}/resourceRecordSets/{name}/{type}
 func (p *Provider) deleteRecordSet(ctx context.Context, zone string, set leasewebRecordSet) error {
-	res, err := p.request(ctx, http.MethodDelete, zone, &set, nil)
-	if err != nil {
-		return err
-	}
-	return res.Body.Close()
+	api := p.api()
+	res, err := api.DeleteResourceRecordSet(ctx, strings.TrimSuffix(zone, "."), set.Name, set.Type).Execute()
+	return apiError(res, err)
 }
