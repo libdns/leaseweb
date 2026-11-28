@@ -1,4 +1,7 @@
 // Package leaseweb implements the libdns interfaces for Leaseweb.
+//
+// Leaseweb API documentation:
+// https://developer.leaseweb.com/api-docs/domains_v2.html
 package leaseweb
 
 import (
@@ -34,11 +37,13 @@ func (p *Provider) GetRecords(ctx context.Context, zone string) ([]libdns.Record
 }
 
 // AppendRecords adds records without replacing existing values.
+// It returns the records that were added.
 func (p *Provider) AppendRecords(ctx context.Context, zone string, records []libdns.Record) ([]libdns.Record, error) {
 	return p.writeRecords(ctx, zone, records, true)
 }
 
-// SetRecords replaces the values for each supplied name/type pair. Changes are not atomic.
+// SetRecords replaces the values for each supplied name/type pair.
+// It returns the records that were set. Changes are not atomic.
 func (p *Provider) SetRecords(ctx context.Context, zone string, records []libdns.Record) ([]libdns.Record, error) {
 	return p.writeRecords(ctx, zone, records, false)
 }
@@ -107,6 +112,7 @@ func (p *Provider) writeRecords(ctx context.Context, zone string, records []libd
 }
 
 // DeleteRecords removes matching values and leaves the other values in the set alone.
+// It returns the records that were deleted; records that are already absent are skipped.
 func (p *Provider) DeleteRecords(ctx context.Context, zone string, records []libdns.Record) ([]libdns.Record, error) {
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
@@ -158,6 +164,7 @@ func (p *Provider) DeleteRecords(ctx context.Context, zone string, records []lib
 	return result, nil
 }
 
+// Interface guards.
 var (
 	_ libdns.RecordGetter   = (*Provider)(nil)
 	_ libdns.RecordAppender = (*Provider)(nil)
