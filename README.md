@@ -11,12 +11,14 @@ Requires Go 1.26 or newer and libdns v1.1.1.
 
 Generate an API key via the [Leaseweb customer portal](https://secure.leaseweb.com/), under Administration -> API Key.
 
-Place the API key in the configuration as `APIKey`.
+Place the API key in the configuration as `APIKey`. The example below reads it from the `LEASEWEB_API_KEY` environment variable.
+
+For Caddy, use the [Leaseweb DNS adapter](https://github.com/caddy-dns/leaseweb).
 
 ## Gotchas
 
 - Leaseweb expects the full domain (`sub.example.com`), while libdns uses `sub` as the name and `example.com` as the zone. The provider handles this conversion. Use `@` for the domain itself.
-- libdns might provide a TTL of 0 or an unsupported value; these default to 60 seconds. Appending to an existing record set keeps its TTL.
+- When creating or setting records, a TTL of 0 or an unsupported value defaults to 60 seconds. Appending to an existing record set keeps its TTL. When deleting records, a TTL of 0 matches any TTL instead.
 - Leaseweb does not expect a trailing dot in the zone; libdns provides one, so we remove it. Zones without a trailing dot work too.
 
 `GetRecords` returns typed libdns records; use `record.RR()` to access the common fields.
@@ -46,12 +48,18 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 
 	"github.com/libdns/leaseweb"
 )
 
 func main() {
-	provider := leaseweb.Provider{APIKey: "<LEASEWEB API KEY>"}
+	apiKey := os.Getenv("LEASEWEB_API_KEY")
+	if apiKey == "" {
+		fmt.Println("LEASEWEB_API_KEY is not set")
+		return
+	}
+	provider := leaseweb.Provider{APIKey: apiKey}
 
 	records, err := provider.GetRecords(context.TODO(), "example.com")
 	if err != nil {
