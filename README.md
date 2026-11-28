@@ -88,3 +88,6 @@ docker run --rm -it -v "$PWD":/go/src/leaseweb -w /go/src/leaseweb golang:1.23
 
 Then run the same commands inside the container. The tests use mocked API
 responses; they don't change live DNS records.
+
+GitHub Actions runs the tests with race detection and `go vet` on every push and
+pull request, using Go 1.23 and the latest stable Go release. No API key is needed.
