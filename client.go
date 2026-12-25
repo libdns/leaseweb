@@ -43,10 +43,10 @@ func (p *Provider) listRecordSets(domainName string) (leasewebRecordSets, error)
 	req.Header.Add(LeasewebApiKeyHeader, p.APIKey)
 
 	res, err := httpClient.Do(req)
-	defer res.Body.Close()
 	if err != nil {
 		return leasewebRecordSets{}, err
 	}
+	defer res.Body.Close()
 	// if res.StatusCode == 401 {
 	// 	return nil, fmt.Errorf("Received StatusCode %d from Leaseweb API, used APIKey: %s", res.StatusCode, p.APIKey)
 	// }
@@ -81,10 +81,10 @@ func (p *Provider) createRecordSet(zone string, recordSet leasewebRecordSet) (le
 	req.Header.Add(LeasewebApiKeyHeader, p.APIKey)
 
 	res, err := client.Do(req)
-	defer res.Body.Close()
 	if err != nil {
 		return leasewebRecordSet{}, err
 	}
+	defer res.Body.Close()
 	err = handleLeasewebHttpError(res, "create")
 	if err != nil {
 		return leasewebRecordSet{}, err
@@ -116,10 +116,10 @@ func (p *Provider) updateRecordSet(domainName string, recordSet leasewebRecordSe
 	req.Header.Add(LeasewebApiKeyHeader, p.APIKey)
 
 	res, err := client.Do(req)
-	defer res.Body.Close()
 	if err != nil {
 		return leasewebRecordSets{}, err
 	}
+	defer res.Body.Close()
 	err = handleLeasewebHttpError(res, "update")
 	if err != nil {
 		return leasewebRecordSets{}, err
